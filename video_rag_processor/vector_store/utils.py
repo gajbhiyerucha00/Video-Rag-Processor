@@ -1,97 +1,68 @@
-"""
-Utility helpers: logging, loading embeddings/metadata produced by the
-embedding module, validation, and deterministic point-ID generation for
-the Qdrant vector store module.
-"""
-import json
+"""Logging, deterministic point IDs, vector checks."""
 import logging
-import os
+import re
+import sys
 import uuid
-from typing import List
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
 
-# Fixed namespace so point IDs are stable and reproducible across runs:
-# re-indexing the same video+frame always yields the same point ID, so
-# re-running the indexer safely upserts (updates in place) instead of
-# creating duplicate points.
-POINT_ID_NAMESPACE = uuid.UUID("d6f0a7d0-8f1a-4b8b-9e0e-5c1e9f6a2b31")
-
-
-def setup_logging(level: str = "INFO") -> None:
-    logging.basicConfig(
-        level=getattr(logging, level.upper(), logging.INFO),
-        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-        datefmt="%H:%M:%S",
-    )
+def setup_logger(name: str = "vector_store", level: str = "INFO") -> logging.Logger:
+    logger = logging.getLogger(name)
+    if logger.handlers:
+        return logger
+    logger.setLevel(getattr(logging, level.upper(), logging.INFO))
+    h = logging.StreamHandler(sys.stdout)
+    h.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s", "%Y-%m-%d %H:%M:%S"))
+    logger.addHandler(h)
+    logger.propagate = False
+    return logger
 
 
-def stable_point_id(video_name: str, frame_filename: str) -> str:
-    """Deterministic UUID derived from video_name + frame_filename, so the
-    same frame always maps to the same Qdrant point ID."""
-    key = f"{video_name}:{frame_filename}"
-    return str(uuid.uuid5(POINT_ID_NAMESPACE, key))
+def make_id(*parts) -> str:
+    """Deterministic UUID from any parts. Re-indexing the same thing updates it in place."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "::".join(str(p) for p in parts)))
 
 
-def load_embeddings(embeddings_path: str) -> np.ndarray:
-    if not os.path.isfile(embeddings_path):
-        raise FileNotFoundError(f"embeddings.npy not found at: {embeddings_path}")
-    embeddings = np.load(embeddings_path)
-    if embeddings.ndim != 2:
-        raise ValueError(f"Expected a 2D embeddings array, got shape {embeddings.shape}")
-    return embeddings
+def make_point_id(video_name: str, frame_filename: str) -> str:
+    """Frame point id. Identical to the old format, so already-indexed frames stay valid."""
+    return make_id(video_name, frame_filename)
 
 
-def load_embedding_metadata(metadata_path: str) -> dict:
-    if not os.path.isfile(metadata_path):
-        raise FileNotFoundError(f"embedding_metadata.json not found at: {metadata_path}")
-    with open(metadata_path, "r") as f:
-        return json.load(f)
+def make_segment_id(video_name: str, segment_index) -> str:
+    return make_id(video_name, "segment", segment_index)
 
 
-def validate_embeddings_and_metadata(embeddings: np.ndarray, metadata: dict) -> List[dict]:
-    """
-    Validate that embeddings.npy and embedding_metadata.json line up, and
-    return the per-frame metadata records in the same order as the vectors.
-    """
-    frames = metadata.get("frames")
-    if not frames:
-        raise ValueError("embedding_metadata.json has no 'frames' entries.")
-
-    n_vectors = embeddings.shape[0]
-    n_meta = len(frames)
-    if n_vectors != n_meta:
-        raise ValueError(
-            f"Mismatch between embeddings ({n_vectors}) and metadata records ({n_meta})."
-        )
-
-    declared_dim = metadata.get("embedding_dim")
-    if declared_dim is not None and embeddings.shape[1] != declared_dim:
-        raise ValueError(
-            f"Embedding dimension mismatch: array has {embeddings.shape[1]}, "
-            f"metadata declares {declared_dim}."
-        )
-
-    if not np.isfinite(embeddings).all():
-        raise ValueError("Embeddings contain NaN/Inf values.")
-
-    # Duplicate frame filenames would collide on point ID within one video.
-    filenames = [f.get("frame_filename") for f in frames]
-    if len(filenames) != len(set(filenames)):
-        dupes = {f for f in filenames if filenames.count(f) > 1}
-        raise ValueError(f"Duplicate frame_filename entries found in metadata: {dupes}")
-
-    return frames
+def make_event_id(video_name: str, event_id) -> str:
+    return make_id(video_name, "event", event_id)
 
 
-def normalize_if_needed(embeddings: np.ndarray, atol: float = 1e-3) -> np.ndarray:
-    """Re-normalize vectors to unit length if they aren't already, so cosine
-    similarity search behaves correctly regardless of upstream guarantees."""
-    norms = np.linalg.norm(embeddings, axis=1)
-    if np.allclose(norms, 1.0, atol=atol):
-        return embeddings.astype(np.float32)
-    logger.warning("Embeddings are not unit-normalized; normalizing before indexing.")
-    norms = np.where(norms == 0, 1e-12, norms)
-    return (embeddings / norms[:, None]).astype(np.float32)
+def format_timestamp(seconds) -> str:
+    if seconds is None:
+        return ""
+    s = int(max(0, float(seconds)))
+    return f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+
+
+def l2_normalize(vectors: np.ndarray, eps: float = 1e-12) -> np.ndarray:
+    vectors = np.asarray(vectors, dtype=np.float32)
+    norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
+    return vectors / np.clip(norms, eps, None)
+
+
+def is_normalized(vectors: np.ndarray, atol: float = 1e-3) -> bool:
+    return vectors.size == 0 or bool(np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=atol))
+
+
+def slugify(text: str) -> str:
+    """Make a model name safe for use inside a Qdrant collection name."""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", text or "").strip("_")
+    return slug or "unknown"
+
+
+def first_of(d: dict, keys, default=None):
+    """First non-None value among several possible key names (tolerates schema variations)."""
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) is not None:
+            return d[k]
+    return default

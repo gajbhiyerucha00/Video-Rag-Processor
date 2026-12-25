@@ -1,8 +1,5 @@
-"""
-CLIP embedder implementation, built on Hugging Face Transformers.
-"""
-import logging
-from typing import List
+"""CLIP embedder (Hugging Face Transformers)."""
+from typing import List, Union
 
 import numpy as np
 import torch
@@ -10,60 +7,43 @@ from PIL import Image
 from transformers import CLIPModel, CLIPProcessor
 
 from .embedding_model import BaseEmbedder
+from .utils import resolve_device, l2_normalize, setup_logger, extract_feature_tensor
 
-logger = logging.getLogger(__name__)
-
-
-def _extract_embedding_tensor(output):
-    """
-    transformers >=4.5x changed get_image_features()/get_text_features() to
-    return a BaseModelOutputWithPooling instead of a plain tensor. Handle
-    both so this module works across transformers versions.
-    """
-    if torch.is_tensor(output):
-        return output
-    for attr in ("image_embeds", "text_embeds", "pooler_output"):
-        if hasattr(output, attr) and getattr(output, attr) is not None:
-            return getattr(output, attr)
-    raise TypeError(
-        f"Unrecognized output type from get_image_features/get_text_features: {type(output)}"
-    )
+logger = setup_logger(__name__)
+DEFAULT_CLIP_MODEL = "openai/clip-vit-base-patch32"
 
 
 class CLIPEmbedder(BaseEmbedder):
-    """CLIP image/text embedder. Image and text embeddings share the same
-    projection space, so cosine similarity between them is meaningful."""
-
     model_type = "clip"
 
-    def __init__(self, model_name: str = "openai/clip-vit-base-patch32", device: str = "cpu"):
-        super().__init__(model_name, device)
-        logger.info(f"Loading CLIP model '{model_name}' on device '{device}'...")
-        self.model = CLIPModel.from_pretrained(model_name)
-        self.processor = CLIPProcessor.from_pretrained(model_name)
-        self.model.to(self.device)
-        self.model.eval()
-        self._embedding_dim = self.model.config.projection_dim
-        logger.info(f"CLIP model loaded. Embedding dim = {self._embedding_dim}")
+    def __init__(self, model_name: str = None, device: str = "auto"):
+        self._model_name = model_name or DEFAULT_CLIP_MODEL
+        self.device = resolve_device(device)
+        logger.info("Loading CLIP model '%s' on %s ...", self._model_name, self.device)
+        self.model = CLIPModel.from_pretrained(self._model_name).to(self.device).eval()
+        self.processor = CLIPProcessor.from_pretrained(self._model_name)
+        self._dim = self.model.config.projection_dim
+
+    @property
+    def embedding_dim(self) -> int: return self._dim
+
+    @property
+    def model_name(self) -> str: return self._model_name
 
     @torch.inference_mode()
     def embed_images(self, images: List[Image.Image]) -> np.ndarray:
-        if len(images) == 0:
-            return np.zeros((0, self.embedding_dim), dtype=np.float32)
-        inputs = self.processor(images=images, return_tensors="pt")
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
-        features = self.model.get_image_features(**inputs)
-        features = _extract_embedding_tensor(features)
-        features = features.float().cpu().numpy()
-        return self.normalize(features).astype(np.float32)
+        if not images:
+            return np.empty((0, self._dim), dtype=np.float32)
+        inputs = {k: v.to(self.device) for k, v in self.processor(images=images, return_tensors="pt").items()}
+        feats = extract_feature_tensor(self.model.get_image_features(**inputs))
+        return l2_normalize(feats.detach().cpu().numpy())
 
     @torch.inference_mode()
-    def embed_texts(self, texts: List[str]) -> np.ndarray:
-        if len(texts) == 0:
-            return np.zeros((0, self.embedding_dim), dtype=np.float32)
-        inputs = self.processor(text=texts, return_tensors="pt", padding=True, truncation=True)
+    def embed_text(self, texts: Union[str, List[str]]) -> np.ndarray:
+        single = isinstance(texts, str)
+        lst = [texts] if single else list(texts)
+        inputs = self.processor(text=lst, return_tensors="pt", padding=True, truncation=True)
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
-        features = self.model.get_text_features(**inputs)
-        features = _extract_embedding_tensor(features)
-        features = features.float().cpu().numpy()
-        return self.normalize(features).astype(np.float32)
+        feats = extract_feature_tensor(self.model.get_text_features(**inputs))
+        out = l2_normalize(feats.detach().cpu().numpy())
+        return out[0] if single else out

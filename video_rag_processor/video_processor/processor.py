@@ -8,10 +8,10 @@ The output of this module (frames on disk + metadata.json with exact
 timestamps) is designed to be consumed directly by a downstream
 CLIP/SigLIP embedding stage.
 """
-import json
+import math
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -25,7 +25,10 @@ from .metadata_extractor import (
 )
 from .scene_detector import get_scene_detector
 from .dedup import FrameDeduplicator
-from .utils import setup_logger, seconds_to_timestamp, seconds_to_timestamp_ms, sanitize_filename
+from .utils import (
+    setup_logger, seconds_to_timestamp, seconds_to_timestamp_ms,
+    sanitize_filename, write_json_atomic,
+)
 
 
 class VideoProcessor:
@@ -36,6 +39,10 @@ class VideoProcessor:
 
     def __init__(self, config: Optional[ProcessingConfig] = None):
         self.config = config or ProcessingConfig()
+        if self.config.sampling_interval_sec <= 0:
+            raise ValueError(
+                f"sampling_interval_sec must be > 0, got {self.config.sampling_interval_sec}"
+            )
         self.logger = setup_logger("VideoProcessor", self.config.log_level)
         self.scene_detector = get_scene_detector(
             self.config.scene_detector_method, self.config.scene_change_threshold
@@ -65,7 +72,7 @@ class VideoProcessor:
             frames_dir = self.config.frames_dir_for(video_name)
             frames_dir.mkdir(parents=True, exist_ok=True)
 
-            frame_records = self._extract_frames(cap, video_meta, frames_dir)
+            frame_records, failed_frames = self._extract_frames(cap, video_meta, frames_dir)
         finally:
             cap.release()
 
@@ -80,6 +87,8 @@ class VideoProcessor:
                 "max_frame_width": self.config.max_frame_width,
             },
             "num_frames_extracted": len(frame_records),
+            "num_failed_frames": len(failed_frames),
+            "failed_frames": failed_frames,
             "processing_time_sec": round(elapsed, 3),
             "frames": frame_records,
         }
@@ -89,6 +98,8 @@ class VideoProcessor:
             "Done. Extracted %d keyframes in %.2fs -> %s",
             len(frame_records), elapsed, self.config.output_dir_for(video_name),
         )
+        if failed_frames:
+            self.logger.warning("%d frame(s) failed; see 'failed_frames' in metadata.json.", len(failed_frames))
         return result
 
     # ------------------------------------------------------------------ #
@@ -99,8 +110,10 @@ class VideoProcessor:
         cap: cv2.VideoCapture,
         video_meta: VideoMetadata,
         frames_dir: Path,
-    ) -> List[dict]:
+    ) -> Tuple[List[dict], List[dict]]:
         fps = video_meta.fps
+        if fps is None or not math.isfinite(fps) or fps <= 0:
+            raise ValueError(f"Invalid video FPS: {fps}. Cannot calculate frame timestamps.")
         interval_frames = max(1, int(round(self.config.sampling_interval_sec * fps)))
         min_scene_gap_frames = max(1, int(round(self.config.min_scene_gap_sec * fps)))
 
@@ -111,6 +124,7 @@ class VideoProcessor:
         )
 
         frame_records: List[dict] = []
+        failed_frames: List[dict] = []
         prev_signature = None
         last_saved_frame_idx = -min_scene_gap_frames
         next_interval_target = 0
@@ -126,6 +140,7 @@ class VideoProcessor:
                     break
                 consecutive_failures += 1
                 self.logger.warning("Unreadable/corrupted frame at index %d (skipping).", frame_idx)
+                failed_frames.append({"frame_index": frame_idx, "error": "unreadable frame"})
                 frame_idx += 1
                 if consecutive_failures >= self.config.max_consecutive_read_failures:
                     self.logger.error(
@@ -159,11 +174,12 @@ class VideoProcessor:
                         saved_count += 1
             except Exception as exc:  # noqa: BLE001 - one bad frame must not kill the run
                 self.logger.error("Error processing frame %d: %s", frame_idx, exc)
+                failed_frames.append({"frame_index": frame_idx, "error": str(exc)})
 
             frame_idx += 1
 
         self.logger.info("Scanned %d frames, saved %d keyframes.", frame_idx, saved_count)
-        return frame_records
+        return frame_records, failed_frames
 
     # ------------------------------------------------------------------ #
     # Internal: saving frames + writing metadata.json
@@ -187,10 +203,12 @@ class VideoProcessor:
         filename = f"frame_{frame_idx:07d}_t{safe_ts}.jpg"
         out_path = frames_dir / filename
 
-        cv2.imwrite(
+        success = cv2.imwrite(
             str(out_path), out_frame,
             [int(cv2.IMWRITE_JPEG_QUALITY), self.config.jpeg_quality],
         )
+        if not success:
+            raise IOError(f"Failed to save extracted frame: {out_path}")
 
         return {
             "frame_filename": filename,
@@ -218,7 +236,5 @@ class VideoProcessor:
 
     def _write_metadata(self, video_name: str, result: dict) -> None:
         meta_path = self.config.metadata_path_for(video_name)
-        meta_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2)
+        write_json_atomic(meta_path, result)
         self.logger.info("Metadata written to %s", meta_path)

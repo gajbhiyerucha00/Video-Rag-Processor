@@ -1,183 +1,151 @@
 """
-EmbeddingGenerator: orchestrates reading frames + timestamps, running batch
-inference through a configured embedder, validating results, and writing
-embeddings.npy + embedding_metadata.json to disk. Also exposes a reusable
-text-embedding method for the future search/retrieval module.
+EmbeddingGenerator: frames + metadata.json (Video Processing Module)
+  -> CLIP/SigLIP image embeddings -> embeddings.npy + embedding_metadata.json
 """
 import json
-import logging
-import os
 import time
-from typing import List, Optional
+from typing import List, Optional, Union
 
 import numpy as np
+from PIL import Image, UnidentifiedImageError
 
-from .clip_embedder import CLIPEmbedder
 from .config import EmbeddingConfig
-from .embedding_model import BaseEmbedder
-from .siglip_embedder import SigLIPEmbedder
-from .utils import discover_frames, safe_load_image, setup_logging
-
-logger = logging.getLogger(__name__)
+from .embedding_model import BaseEmbedder, get_embedder
+from .utils import setup_logger, get_package_version, write_json_atomic, save_npy_atomic
 
 
-def build_embedder(config: EmbeddingConfig) -> BaseEmbedder:
-    """Factory: returns the embedder implementation matching config.model_type.
-    This is the one place that needs to know about concrete embedder classes —
-    everything else in the pipeline talks to the BaseEmbedder interface."""
-    if config.model_type == "clip":
-        return CLIPEmbedder(model_name=config.model_name, device=config.device)
-    elif config.model_type == "siglip":
-        return SigLIPEmbedder(model_name=config.model_name, device=config.device)
-    else:
-        raise ValueError(f"Unsupported model_type: {config.model_type}")
+class EmbeddingValidationError(Exception):
+    pass
 
 
 class EmbeddingGenerator:
-    """
-    Runs the full image-embedding pipeline for one video's extracted frames,
-    and provides embed_query() for turning a text search string into a
-    vector in the same embedding space.
-    """
+    def __init__(self, config: Optional[EmbeddingConfig] = None, embedder: Optional[BaseEmbedder] = None):
+        self.config = config or EmbeddingConfig()
+        self.logger = setup_logger("EmbeddingGenerator", self.config.log_level)
+        # An embedder can be injected (used by tests) to avoid loading real weights.
+        self.embedder = embedder or get_embedder(
+            self.config.model_type, self.config.resolved_model_name(), self.config.device)
+        self.logger.info("Using %s embedder '%s' (dim=%d)",
+                         self.embedder.model_type, self.embedder.model_name, self.embedder.embedding_dim)
 
-    def __init__(self, config: EmbeddingConfig, embedder: Optional[BaseEmbedder] = None):
-        self.config = config
-        setup_logging(config.log_level)
-        # Allow an already-loaded embedder to be reused across multiple
-        # videos instead of reloading the model each time.
-        self.embedder = embedder or build_embedder(config)
-
-    def run(self) -> dict:
-        """
-        Full pipeline: discover frames -> batch embed -> validate -> save.
-        Returns a summary dict.
-        """
+    def generate_for_video(self, video_name: str) -> dict:
         start = time.time()
-        frame_records = discover_frames(self.config.frames_dir, self.config.metadata_path)
-        if not frame_records:
-            raise RuntimeError(f"No valid frames found in '{self.config.frames_dir}'.")
+        meta_path = self.config.video_metadata_path(video_name)
+        if not meta_path.exists():
+            raise FileNotFoundError(f"{meta_path} not found. Run the Video Processing Module first.")
+        with open(meta_path, "r", encoding="utf-8") as f:
+            entries = json.load(f).get("frames", [])
+        if not entries:
+            self.logger.warning("No frames listed in %s.", meta_path)
 
-        all_vectors: List[np.ndarray] = []
-        all_meta: List[dict] = []
+        frames_dir = self.config.frames_dir(video_name)
+        vectors: List[np.ndarray] = []
+        records: List[dict] = []
         skipped = 0
+        skipped_frames: List[dict] = []
+        batch_imgs: List[Image.Image] = []
+        batch_recs: List[dict] = []
 
-        batch_size = self.config.batch_size
-        total = len(frame_records)
+        def flush():
+            nonlocal batch_imgs, batch_recs
+            if not batch_imgs:
+                return
+            out = np.asarray(self.embedder.embed_images(batch_imgs))
+            if out.ndim != 2 or out.shape[0] != len(batch_imgs):
+                raise EmbeddingValidationError(
+                    f"Embedder returned shape {out.shape} for {len(batch_imgs)} images; "
+                    f"expected ({len(batch_imgs)}, {self.embedder.embedding_dim})."
+                )
+            if out.shape[1] != self.embedder.embedding_dim:
+                raise EmbeddingValidationError(
+                    f"Embedder returned dim {out.shape[1]}, expected {self.embedder.embedding_dim}."
+                )
+            for vec, rec in zip(out, batch_recs):
+                rec["embedding_index"] = len(records)   # position in embeddings.npy
+                records.append(rec)
+                vectors.append(vec)
+            batch_imgs, batch_recs = [], []
 
-        for start_idx in range(0, total, batch_size):
-            batch_records = frame_records[start_idx:start_idx + batch_size]
-
-            images = []
-            valid_records = []
-            for record in batch_records:
-                img = safe_load_image(record["path"])
-                if img is None:
-                    skipped += 1
-                    continue
-                images.append(img)
-                valid_records.append(record)
-
-            if not images:
+        for e in entries:
+            fn = e.get("frame_filename")
+            path = frames_dir / fn if fn else None
+            if path is None or not path.exists():
+                self.logger.warning("Frame missing, skipping: %s", path or e)
+                skipped += 1
+                skipped_frames.append({"frame_filename": fn, "reason": "file missing"})
                 continue
+            try:
+                with Image.open(path) as im:
+                    img = im.convert("RGB")
+            except (UnidentifiedImageError, OSError) as exc:
+                self.logger.warning("Unreadable frame skipped: %s (%s)", path, exc)
+                skipped += 1
+                skipped_frames.append({"frame_filename": fn, "reason": f"unreadable image: {exc}"})
+                continue
+            batch_imgs.append(img)
+            # Timestamps are copied verbatim from metadata.json, never recomputed.
+            batch_recs.append({
+                "frame_filename": fn,
+                "frame_path": str(path),
+                "frame_index": e.get("frame_index"),
+                "timestamp_sec": e.get("timestamp_sec"),
+                "timestamp": e.get("timestamp"),
+                "timestamp_precise": e.get("timestamp_precise"),
+            })
+            if len(batch_imgs) >= self.config.batch_size:
+                flush()
+                self.logger.info("Embedded %d/%d frames...", len(records), len(entries))
+        flush()
 
-            vectors = self.embedder.embed_images(images)
+        arr = (np.stack(vectors).astype(np.float32) if vectors
+               else np.empty((0, self.embedder.embedding_dim), dtype=np.float32))
+        self._validate(arr, records)
 
-            for record, vector in zip(valid_records, vectors):
-                all_vectors.append(vector)
-                all_meta.append({
-                    "frame_filename": record["filename"],
-                    "frame_number": record["frame_number"],
-                    "timestamp_seconds": record["timestamp_seconds"],
-                    "timestamp_hms": record["timestamp_hms"],
-                    "model_type": self.embedder.model_type,
-                    "model_name": self.embedder.model_name,
-                    "embedding_dim": self.embedder.embedding_dim,
-                })
-
-            done = min(start_idx + batch_size, total)
-            logger.info(f"Processed {done}/{total} frames ({skipped} skipped so far)...")
-
-        if not all_vectors:
-            raise RuntimeError("No embeddings were generated (are all frames unreadable?).")
-
-        embeddings = np.stack(all_vectors).astype(np.float32)
-        self._validate(embeddings, all_meta)
-        self._save(embeddings, all_meta)
+        self.config.embeddings_dir(video_name).mkdir(parents=True, exist_ok=True)
+        save_npy_atomic(self.config.embeddings_path(video_name), arr)
 
         elapsed = time.time() - start
-        summary = {
-            "video_frames_found": total,
-            "frames_embedded": len(all_meta),
-            "frames_skipped": skipped,
-            "embedding_dim": self.embedder.embedding_dim,
-            "model_type": self.embedder.model_type,
-            "model_name": self.embedder.model_name,
-            "output_dir": self.config.output_dir,
-            "elapsed_seconds": round(elapsed, 2),
-        }
-        logger.info(f"Done. {summary}")
-        return summary
-
-    # --- Validation ----------------------------------------------------
-
-    def _validate(self, embeddings: np.ndarray, meta: List[dict]) -> None:
-        n_vectors = embeddings.shape[0]
-        n_meta = len(meta)
-
-        assert n_vectors == n_meta, (
-            f"Mismatch between number of embeddings ({n_vectors}) and metadata records ({n_meta})."
-        )
-
-        dims = {embeddings.shape[1]}
-        dims.update(m["embedding_dim"] for m in meta)
-        assert len(dims) == 1, f"Inconsistent embedding dimensions found: {dims}"
-        assert embeddings.shape[1] == self.embedder.embedding_dim, "Embedding dim mismatch vs model config."
-
-        assert np.isfinite(embeddings).all(), "Embeddings contain NaN/Inf values."
-
-        if self.config.normalize:
-            norms = np.linalg.norm(embeddings, axis=1)
-            assert np.allclose(norms, 1.0, atol=1e-3), "Embeddings are not unit-normalized."
-
-        model_names = {m["model_name"] for m in meta}
-        model_types = {m["model_type"] for m in meta}
-        assert model_names == {self.embedder.model_name}, "Inconsistent model_name across records."
-        assert model_types == {self.embedder.model_type}, "Inconsistent model_type across records."
-
-        for i, m in enumerate(meta):
-            assert m["frame_filename"], f"Missing frame_filename at index {i}"
-            assert m["timestamp_seconds"] is not None, f"Missing timestamp at index {i}"
-
-        logger.info("Validation passed: counts, dimensions, ordering, and normalization all consistent.")
-
-    # --- Saving ----------------------------------------------------------
-
-    def _save(self, embeddings: np.ndarray, meta: List[dict]) -> None:
-        os.makedirs(self.config.output_dir, exist_ok=True)
-
-        npy_path = os.path.join(self.config.output_dir, "embeddings.npy")
-        meta_path = os.path.join(self.config.output_dir, "embedding_metadata.json")
-
-        # Row i of embeddings.npy corresponds exactly to meta["frames"][i].
-        np.save(npy_path, embeddings)
-
-        payload = {
+        result = {
+            "video_name": video_name,
             "model_type": self.embedder.model_type,
             "model_name": self.embedder.model_name,
             "embedding_dim": self.embedder.embedding_dim,
-            "num_frames": len(meta),
-            "normalized": self.config.normalize,
-            "frames": meta,
+            "num_frames_total": len(entries),
+            "num_embeddings": len(records),
+            "num_skipped": skipped,
+            "skipped_frames": skipped_frames,
+            "library_versions": {
+                pkg: get_package_version(pkg) for pkg in ("torch", "transformers", "numpy", "Pillow")
+            },
+            "processing_time_sec": round(elapsed, 3),
+            "embeddings_file": str(self.config.embeddings_path(video_name)),
+            "frames": records,
         }
-        with open(meta_path, "w") as f:
-            json.dump(payload, f, indent=2)
+        write_json_atomic(self.config.embedding_metadata_path(video_name), result)
+        self.logger.info("Done. %d embeddings (dim=%d) in %.2fs (%d skipped).",
+                         len(records), self.embedder.embedding_dim, elapsed, skipped)
+        return result
 
-        logger.info(f"Saved embeddings -> {npy_path}")
-        logger.info(f"Saved metadata   -> {meta_path}")
-
-    # --- Text embedding (reusable for the search module) -----------------
-
-    def embed_query(self, text: str) -> np.ndarray:
-        """Generate a normalized text embedding, in the same space as the
-        image embeddings, for use as a search query against the vector DB."""
+    def generate_text_embedding(self, text: Union[str, List[str]]) -> np.ndarray:
+        """Normalized text embedding in the same space as the frame embeddings."""
+        if isinstance(text, str):
+            if not text.strip():
+                raise ValueError("Query text must be a non-empty string.")
+        elif isinstance(text, list):
+            if not text or not all(isinstance(t, str) and t.strip() for t in text):
+                raise ValueError("Query list must contain only non-empty strings.")
+        else:
+            raise ValueError(f"Query must be a string or list of strings, got {type(text).__name__}.")
         return self.embedder.embed_text(text)
+
+    def _validate(self, arr: np.ndarray, records: List[dict]) -> None:
+        if arr.shape[0] != len(records):
+            raise EmbeddingValidationError(f"Embedding count {arr.shape[0]} != metadata records {len(records)}")
+        if arr.size == 0:
+            return
+        if not np.isfinite(arr).all():
+            raise EmbeddingValidationError("Embeddings contain NaN/Inf.")
+        if arr.shape[1] != self.embedder.embedding_dim:
+            raise EmbeddingValidationError(f"Dim mismatch: {arr.shape[1]} vs {self.embedder.embedding_dim}")
+        if not np.allclose(np.linalg.norm(arr, axis=1), 1.0, atol=1e-3):
+            raise EmbeddingValidationError("Some embeddings are not unit-normalized.")

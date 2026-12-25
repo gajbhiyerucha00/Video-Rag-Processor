@@ -2,8 +2,22 @@ opencv-python>=4.8.0
 numpy>=1.24.0
 Pillow>=10.0.0
 ImageHash>=4.3.1
+
+# Embedding module (CLIP/SigLIP)
 torch>=2.1.0
 transformers>=4.41.0
 sentencepiece>=0.1.99
 protobuf>=3.20.0
-qdrant-client>=1.9.0
+
+# Vector store module (Qdrant)
+qdrant-client>=1.10.0
+
+# Audio module (Phase 3): FFmpeg itself is a system binary, not a pip package
+openai-whisper>=20231117
+sentence-transformers>=2.7.0
+
+ultralytics>=8.3.0
+lap>=0.5.12
+
+easyocr
+pytest

@@ -1,7 +1,9 @@
 """
 Shared utilities: logging setup, timestamp formatting, filename sanitizing.
 """
+import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -49,3 +51,13 @@ def sanitize_filename(name: str) -> str:
     stem = Path(name).stem
     stem = re.sub(r"[^A-Za-z0-9_\-]+", "_", stem).strip("_")
     return stem or "video"
+
+
+def write_json_atomic(path, data) -> None:
+    """Write JSON via a temp file + rename so a crash can't leave a half-written file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)

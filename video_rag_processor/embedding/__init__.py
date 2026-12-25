@@ -1,15 +1,6 @@
-from .clip_embedder import CLIPEmbedder
-from .config import DEFAULT_MODEL_NAMES, EmbeddingConfig
-from .embedding_generator import EmbeddingGenerator, build_embedder
-from .embedding_model import BaseEmbedder
-from .siglip_embedder import SigLIPEmbedder
+from .config import EmbeddingConfig
+from .embedding_model import BaseEmbedder, get_embedder, EmbeddingModelError
+from .embedding_generator import EmbeddingGenerator, EmbeddingValidationError
 
-__all__ = [
-    "EmbeddingConfig",
-    "DEFAULT_MODEL_NAMES",
-    "BaseEmbedder",
-    "CLIPEmbedder",
-    "SigLIPEmbedder",
-    "EmbeddingGenerator",
-    "build_embedder",
-]
+__all__ = ["EmbeddingConfig", "BaseEmbedder", "get_embedder", "EmbeddingModelError",
+           "EmbeddingGenerator", "EmbeddingValidationError"]

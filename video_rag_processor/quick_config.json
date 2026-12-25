@@ -1,0 +1,1 @@
+{ "pipeline": { "stages": { "cctv": ["frames"], "lecture": ["frames"], "general": ["frames"] } } }

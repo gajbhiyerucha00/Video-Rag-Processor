@@ -1,59 +1,44 @@
-"""
-Abstract base class defining the common embedding interface. Both the CLIP
-and SigLIP embedders implement this, so the rest of the pipeline (batching,
-saving, validation, text search later on) never needs to know which model
-is actually loaded.
-"""
+"""Common interface for all embedders + factory."""
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import List, Union
 
 import numpy as np
 from PIL import Image
 
 
-class BaseEmbedder(ABC):
-    """Common interface every embedder implementation must follow."""
+class EmbeddingModelError(Exception):
+    pass
 
+
+class BaseEmbedder(ABC):
     model_type: str = "base"
 
-    def __init__(self, model_name: str, device: str = "cpu"):
-        self.model_name = model_name
-        self.device = device
-        self._embedding_dim: Optional[int] = None
+    @property
+    @abstractmethod
+    def embedding_dim(self) -> int: ...
 
     @property
-    def embedding_dim(self) -> int:
-        if self._embedding_dim is None:
-            raise RuntimeError("Embedding dimension not set. Model may not be loaded yet.")
-        return self._embedding_dim
-
-    # --- Images --------------------------------------------------------
+    @abstractmethod
+    def model_name(self) -> str: ...
 
     @abstractmethod
     def embed_images(self, images: List[Image.Image]) -> np.ndarray:
-        """Embed a batch of PIL images -> (N, D) normalized float32 array."""
-        raise NotImplementedError
+        """Batch of PIL images -> (N, D) L2-normalized float32."""
 
     def embed_image(self, image: Image.Image) -> np.ndarray:
-        """Embed a single PIL image -> (D,) normalized float32 array."""
         return self.embed_images([image])[0]
 
-    # --- Text ------------------------------------------------------------
-
     @abstractmethod
-    def embed_texts(self, texts: List[str]) -> np.ndarray:
-        """Embed a batch of text strings -> (N, D) normalized float32 array."""
-        raise NotImplementedError
+    def embed_text(self, texts: Union[str, List[str]]) -> np.ndarray:
+        """str -> (D,), list[str] -> (N, D); same space as embed_images."""
 
-    def embed_text(self, text: str) -> np.ndarray:
-        """Embed a single text string -> (D,) normalized float32 array."""
-        return self.embed_texts([text])[0]
 
-    # --- Shared helpers --------------------------------------------------
-
-    @staticmethod
-    def normalize(vectors: np.ndarray) -> np.ndarray:
-        """L2-normalize rows so cosine similarity reduces to a dot product."""
-        norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
-        norms = np.where(norms == 0, 1e-12, norms)
-        return vectors / norms
+def get_embedder(model_type: str, model_name: str = None, device: str = "auto") -> BaseEmbedder:
+    mt = (model_type or "").lower()
+    if mt == "clip":
+        from .clip_embedder import CLIPEmbedder
+        return CLIPEmbedder(model_name=model_name, device=device)
+    if mt == "siglip":
+        from .siglip_embedder import SiglipEmbedder
+        return SiglipEmbedder(model_name=model_name, device=device)
+    raise EmbeddingModelError(f"Unsupported model_type: {model_type!r} (expected 'clip' or 'siglip')")

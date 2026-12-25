@@ -1,0 +1,53 @@
+
+{
+  "paths": {
+    "project_root": ".",
+    "storage_root": "video_store",
+    "processed_root": "processed_videos",
+    "audio_root": "audio_processed",
+    "advanced_root": "advanced_processed"
+  },
+  "upload": {
+    "max_size_mb": 2048
+  },
+  "pipeline": {
+    "auto_process": true,
+    "max_workers": 1,
+    "frame_interval_s": 1.0,
+    "embedding_model_type": "clip",
+    "whisper_model": "small",
+    "tracker": "botsort",
+    "track_stride": 3,
+    "device": "auto",
+    "plate_model": null,
+    "lecture_ocr_engine": "auto"
+  },
+  "phase7": {
+    "backend": "phase7",
+    "module": "video_rag.pipeline",
+    "class_name": "VideoRAGPipeline",
+    "init_kwargs": {},
+    "default_top_k": 5
+  },
+  "llm": {
+    "provider": "none",
+    "model": "",
+    "base_url": "",
+    "api_key_env": ""
+  },
+  "agent": {
+    "tools": {
+      "ocr_retrieval": true,
+      "plate_retrieval": true
+    },
+    "check_artifacts": true,
+    "fallback_on_empty": true,
+    "min_confidence": 0.0
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000,
+    "cors_origins": [],
+    "log_level": "INFO"
+  }
+}

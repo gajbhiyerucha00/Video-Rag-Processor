@@ -1,0 +1,36 @@
+:root{--bg:#eef1f4;--ink:#12212b;--muted:#5d6b76;--card:#fff;--line:#d3dae0;--accent:#1f4fd8;--stamp:#ffe08a;--stamp-ink:#4a3600;--good:#1d7a4d;--warn:#9a5b00;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#0f171d;--ink:#e6edf2;--muted:#93a1ad;--card:#18232b;--line:#2a3944;--accent:#7fa2ff;--stamp:#4a3a0c;--stamp-ink:#ffe08a;--good:#5fd09a;--warn:#f0b35a;--err:#ff8a80}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+button,select,input{font:inherit;color:inherit}button{cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:.45rem .9rem}
+@media (prefers-color-scheme:dark){button{color:#0f171d}}
+button:disabled{opacity:.45;cursor:not-allowed}button.ghost{background:none;color:var(--accent);border:1px solid var(--line)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+select,input[type=text],.ask input{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.4rem .6rem}
+.top{display:flex;align-items:center;gap:1rem;padding:.8rem 1.2rem;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.top h1{font-size:1.1rem;margin:0;font-weight:700;letter-spacing:-.01em}.top nav{display:flex;gap:.3rem;flex:1}
+.top nav button{background:none;color:var(--muted)}.top nav button.on{color:var(--ink);box-shadow:inset 0 -2px var(--accent);border-radius:0}
+.pill{font-size:.78rem;padding:.1rem .55rem;border-radius:99px;border:1px solid var(--line);color:var(--muted);width:max-content}
+.pill.good,.pill.completed{color:var(--good);border-color:currentColor}.pill.warn,.pill.processing,.pill.uploaded{color:var(--warn);border-color:currentColor}.pill.failed{color:var(--err);border-color:currentColor}
+.banner{padding:.5rem 1.2rem;font-size:.9rem}.banner.err{background:var(--err);color:#fff}.banner.warn{color:var(--warn);border-bottom:1px solid var(--line)}
+.banner button{margin-left:.6rem;padding:.1rem .6rem;background:#fff;color:var(--err)}
+main{max-width:1200px;margin:0 auto;padding:1.2rem;display:grid;gap:1.2rem}
+h2{margin:0 0 .5rem;font-size:1.05rem}.intro h2{font-size:1.6rem;max-width:34ch;letter-spacing:-.02em;line-height:1.2}
+.muted{color:var(--muted)}.small{font-size:.82rem}.row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem}
+.bar{position:relative;height:1.3rem;background:var(--bg);border-radius:6px;overflow:hidden;margin-top:.7rem}.bar i{display:block;height:100%;background:var(--accent)}.bar span{position:absolute;inset:0;text-align:center;font-size:.8rem}
+.note{margin:.5rem 0 0;font-size:.9rem}.note.err{color:var(--err)}.note.ok{color:var(--good)}.note.warn{color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:1rem}
+.vcard{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.thumb{aspect-ratio:16/9;background:#000;display:grid;place-items:center;color:#889}.thumb img{width:100%;height:100%;object-fit:cover}
+.meta{padding:.7rem;display:grid;gap:.35rem}.meta strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.split{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:1rem;align-items:start}
+@media (max-width:860px){.split{grid-template-columns:1fr}}
+.player video{width:100%;background:#000;border-radius:10px;max-height:70vh}
+.chat{background:var(--card);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;min-height:420px;max-height:75vh}
+.log{overflow:auto;padding:1rem;flex:1;display:grid;gap:1.2rem;align-content:start}
+.you{margin:0 0 .4rem;font-weight:600}.answer{margin:.3rem 0;white-space:pre-wrap}
+.stamp{background:var(--stamp);color:var(--stamp-ink);padding:.05rem .5rem;border-radius:4px;font-variant-numeric:tabular-nums;font-size:.85rem;margin:0 .15rem}
+.segs{list-style:none;margin:.6rem 0 0;padding:0;display:grid;gap:.6rem}.segs li{border-left:3px solid var(--accent);padding-left:.7rem}
+.segs p,.segs blockquote{margin:.25rem 0;font-size:.9rem}.segs blockquote{color:var(--muted);font-style:italic}
+.ask{display:flex;gap:.5rem;padding:.7rem;border-top:1px solid var(--line)}.ask input{flex:1;min-width:0}
+@media (prefers-reduced-motion:no-preference){.bar i{transition:width .2s}}

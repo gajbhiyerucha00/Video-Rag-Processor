@@ -1,42 +1,85 @@
-"""
-Configuration for the Qdrant vector storage & retrieval module.
-"""
-import os
+"""Configuration for the Qdrant Unified Storage & Retrieval Module."""
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
+
+from .utils import slugify
+
+# Payload fields that get an index on a Qdrant *server* (ignored in local/memory mode).
+VISUAL_PAYLOAD_INDEXES = {"video_name": "keyword", "objects": "keyword", "timestamp_seconds": "float"}
+TRANSCRIPT_PAYLOAD_INDEXES = {"video_name": "keyword", "start_sec": "float", "end_sec": "float"}
+EVENT_PAYLOAD_INDEXES = {"video_name": "keyword", "event_type": "keyword", "objects": "keyword",
+                         "start_sec": "float", "end_sec": "float"}
 
 
 @dataclass
-class QdrantConfig:
-    """
-    Collection strategy: one collection per model_type (CLIP and SigLIP have
-    different vector dimensions, and a Qdrant collection has a fixed
-    dimension), shared across every indexed video. Each point's payload
-    carries "video_name", so searches can be scoped to a single video via a
-    payload filter, or left unscoped to search across all indexed videos.
-    This keeps the number of collections small and avoids one video's data
-    ever overwriting another's.
-    """
-
-    # Local persistent on-disk storage (embedded mode, no server required).
-    # Qdrant keeps a real index on disk here and reloads it automatically on
-    # the next run, so indexed data survives across program restarts.
-    storage_path: str = "vector_store_data/qdrant_local"
-
-    # Optional: point at a running Qdrant server instead of embedded local
-    # storage (e.g. Docker or Qdrant Cloud later). If host is set, it takes
-    # priority over storage_path.
-    host: Optional[str] = None
+class VectorStoreConfig:
+    # "local" = embedded on-disk (persistent), "server" = host:port, "memory" = tests
+    qdrant_mode: str = "local"
+    local_path: str = "qdrant_storage"
+    host: str = "localhost"
     port: int = 6333
-    api_key: Optional[str] = None
+    prefer_grpc: bool = False
 
-    collection_prefix: str = "video_frames"
+    # One collection per (modality, exact model checkpoint): "<prefix>__<model_slug>".
+    # Vectors from different models/modalities never mix. payload["video_name"] scopes a search.
+    collection_name: str = "video_frames"            # visual frames (kept for backward compatibility)
+    transcript_collection_name: str = "video_transcripts"
+    event_collection_name: str = "video_events"
+    distance_metric: str = "Cosine"
+
+    batch_size: int = 128
+    processed_videos_root: str = "processed_videos"
+
+    # Visual embeddings (existing)
+    embeddings_subdir: str = "embeddings"
+    embeddings_filename: str = "embeddings.npy"
+    embedding_metadata_filename: str = "embedding_metadata.json"
+
+    # Audio branch output: <audio_root>/<video_name>/ (the folder audio_pipeline writes).
+    # Filenames are tried in order; if none match and the folder holds exactly one .npy / matching
+    # .json, that one is used. Otherwise the indexer lists the folder so you can set the name here.
+    audio_root: str = "audio_processed"
+    transcript_embeddings_filenames: tuple = ("transcript_embeddings.npy", "segment_embeddings.npy",
+                                              "embeddings.npy")
+    transcript_metadata_filenames: tuple = ("transcript_embedding_metadata.json", "embedding_metadata.json",
+                                            "transcript_metadata.json", "segments.json")
+
+    # Phase 4 tracking: <processed_videos_root>/<video>/tracking/trajectories.json
+    tracking_subdir: str = "tracking"
+    detections_filename: str = "trajectories.json"
+
+    # Phase 5 events: <events_root>/<video>/events.json  (same layout as --output-root <events_root>)
+    events_root: str = "processed_videos"
+    events_filename: str = "events.json"
 
     log_level: str = "INFO"
 
-    def collection_name(self, model_type: str) -> str:
-        return f"{self.collection_prefix}_{model_type.lower().strip()}"
+    # ---- collection names ----
+    def collection_for(self, model_name: str) -> str:
+        """Visual-frame collection for this exact model checkpoint."""
+        return f"{self.collection_name}__{slugify(model_name)}"
 
-    def __post_init__(self):
-        if not self.host:
-            os.makedirs(self.storage_path, exist_ok=True)
+    def transcript_collection_for(self, model_name: str) -> str:
+        return f"{self.transcript_collection_name}__{slugify(model_name)}"
+
+    def event_collection_for(self, model_name: str) -> str:
+        return f"{self.event_collection_name}__{slugify(model_name)}"
+
+    # ---- file locations ----
+    def _video_dir(self, video_name: str) -> Path:
+        return Path(self.processed_videos_root) / video_name
+
+    def embeddings_path(self, video_name: str) -> Path:
+        return self._video_dir(video_name) / self.embeddings_subdir / self.embeddings_filename
+
+    def embedding_metadata_path(self, video_name: str) -> Path:
+        return self._video_dir(video_name) / self.embeddings_subdir / self.embedding_metadata_filename
+
+    def audio_dir(self, video_name: str) -> Path:
+        return Path(self.audio_root) / video_name
+
+    def detections_path(self, video_name: str) -> Path:
+        return self._video_dir(video_name) / self.tracking_subdir / self.detections_filename
+
+    def events_path(self, video_name: str) -> Path:
+        return Path(self.events_root) / video_name / self.events_filename

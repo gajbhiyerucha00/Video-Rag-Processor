@@ -1,0 +1,75 @@
+{
+    "processed_videos_root":  "processed_videos",
+    "routing_mode":  "auto",
+    "visual":  {
+                   "enabled":  true,
+                   "model_type":  "clip",
+                   "device":  "auto",
+                   "qdrant_path":  "qdrant_storage",
+                   "collection_name":  "video_frames"
+               },
+    "sources":  [
+                    {
+                        "modality":  "transcript",
+                        "path_template":  "audio_processed/{video_id}/transcript/transcript_segments.json",
+                        "items_key":  "segments",
+                        "start_key":  "start_time_sec",
+                        "end_key":  "end_time_sec",
+                        "text_keys":  [
+                                          "text"
+                                      ],
+                        "label_key":  null,
+                        "extra_keys":  [
+                                           "segment_id",
+                                           "timestamp_precision"
+                                       ],
+                        "unit":  "s"
+                    },
+                    {
+                        "modality":  "event",
+                        "path_template":  "advanced_processed/{video_id}/events.json",
+                        "items_key":  "items",
+                        "start_key":  "start_time",
+                        "end_key":  "end_time",
+                        "text_keys":  [
+                                          "object_class",
+                                          "event_type"
+                                      ],
+                        "label_key":  "event_type",
+                        "extra_keys":  [
+                                           "track_id",
+                                           "object_class",
+                                           "event_id",
+                                           "start_frame",
+                                           "end_frame"
+                                       ],
+                        "unit":  "s"
+                    },
+                    {
+                        "modality":  "ocr",
+                        "path_template":  "advanced_processed/{video_id}/lecture_text.json",
+                        "items_key":  "items",
+                        "start_key":  "start_time",
+                        "end_key":  "end_time",
+                        "text_keys":  [
+                                          "text"
+                                      ],
+                        "label_key":  null,
+                        "extra_keys":  [
+                                           "segment_id",
+                                           "mean_confidence"
+                                       ],
+                        "unit":  "s"
+                    }
+                ],
+    "tracking_path_template":  "{root}/{video_id}/tracking/tracking_summary.json",
+    "llm":  {
+                "provider":  "anthropic",
+                "model":  "claude-sonnet-4-5",
+                "max_tokens":  800,
+                "temperature":  0,
+                "send_images":  true,
+                "max_images":  6,
+                "fallback_to_extractive":  true
+            }
+}

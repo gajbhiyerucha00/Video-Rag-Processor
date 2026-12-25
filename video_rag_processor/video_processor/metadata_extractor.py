@@ -1,6 +1,7 @@
 """
 Video input validation and basic metadata extraction.
 """
+import math
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import cv2
@@ -59,9 +60,12 @@ def extract_metadata(video_path: Path, cap: cv2.VideoCapture) -> VideoMetadata:
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
 
-    if fps <= 0:
-        logger.warning("FPS reported as 0 by OpenCV; defaulting to 25.0 for duration/timestamp math.")
-        fps = 25.0
+    # Every timestamp is frame_index / fps, so a wrong FPS silently corrupts all
+    # timestamps. Fail loudly instead of guessing a default.
+    if not math.isfinite(fps) or fps <= 0:
+        raise InvalidVideoError(
+            f"Invalid video FPS ({fps}); cannot compute accurate frame timestamps."
+        )
 
     duration_sec = total_frames / fps if total_frames > 0 else 0.0
 
